@@ -170,7 +170,7 @@ const App = () => {
     release: '',
     status: '',
     channels: [], // Retail, Call Center
-    accountTypes: [], // HBB, Mobile
+    accountTypes: [], // HBB, Mobile, 5G device
     journeyTypes: [], // New connection, Upgrade, Downgrade
     tcSteps: '',
     tcExpectedResults: '',
@@ -2608,7 +2608,7 @@ const App = () => {
                   <div className="space-y-3">
                     <label className={`text-[10px] font-bold uppercase tracking-widest ${subTextColor} block`}>Account Type</label>
                     <div className="flex flex-wrap gap-2">
-                      {['HBB', 'Mobile'].map(type => (
+                      {['HBB', 'Mobile', '5G device'].map(type => (
                         <button
                           key={type}
                           onClick={() => {
