@@ -58,14 +58,78 @@ router.get('/capabilities', (req, res) => {
   });
 });
 
-// GET /api/automation/runs/:runId (for polling cloud runs)
+// GET /api/automation/runs/:runId (for polling cloud runs with live GitHub step updates)
 router.get('/runs/:runId', async (req, res) => {
   try {
-    const run = await prisma.automationRun.findUnique({
+    let run = await prisma.automationRun.findUnique({
       where: { id: req.params.runId }
     });
     if (!run) return res.status(404).json({ error: 'Run not found.' });
-    res.json({ run });
+
+    let githubMeta = null;
+
+    if (run.status === 'RUNNING' && hasGithubRunner) {
+      try {
+        const ghHeaders = {
+          Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'Test-Nexus-Automation-Runner'
+        };
+        const runsUrl = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/workflows/${GITHUB_WORKFLOW_FILE}/runs?per_page=5`;
+        const runsRes = await fetch(runsUrl, { headers: ghHeaders });
+        if (runsRes.ok) {
+          const runsData = await runsRes.json();
+          const createdMs = new Date(run.createdAt).getTime();
+          // Find the workflow run started closest to (and around/after) this DB run
+          const match = (runsData.workflow_runs || []).find((wf) => {
+            const wfMs = new Date(wf.created_at).getTime();
+            return wfMs >= createdMs - 30000;
+          }) || (runsData.workflow_runs || [])[0];
+
+          if (match) {
+            let steps = [];
+            const jobsRes = await fetch(match.jobs_url, { headers: ghHeaders });
+            if (jobsRes.ok) {
+              const jobsData = await jobsRes.json();
+              const job = (jobsData.jobs || [])[0];
+              if (job?.steps) {
+                steps = job.steps.map((s) => ({
+                  name: s.name,
+                  status: s.status,
+                  conclusion: s.conclusion
+                }));
+              }
+            }
+            githubMeta = {
+              workflowRunId: match.id,
+              status: match.status,
+              conclusion: match.conclusion,
+              htmlUrl: match.html_url,
+              steps
+            };
+
+            // If GitHub finished but callback hasn't updated DB yet, sync terminal state
+            if (match.status === 'completed' && match.conclusion && run.status === 'RUNNING') {
+              const mappedStatus = match.conclusion === 'success' ? 'PASS' : 'FAIL';
+              const stepSummary = steps.map((s) => `- ${s.name}: ${s.conclusion || s.status}`).join('\n');
+              run = await prisma.automationRun.update({
+                where: { id: run.id },
+                data: {
+                  status: mappedStatus,
+                  logs: `${run.logs}\nGitHub Actions finished (${match.conclusion}).\n${stepSummary}\n`,
+                  durationMs: Math.max(0, new Date(match.updated_at).getTime() - new Date(match.created_at).getTime()),
+                  errorMessage: mappedStatus === 'PASS' ? null : `GitHub Actions conclusion: ${match.conclusion}`
+                }
+              });
+            }
+          }
+        }
+      } catch (ghErr) {
+        console.error('GitHub progress poll error:', ghErr.message);
+      }
+    }
+
+    res.json({ run, github: githubMeta });
   } catch (error) {
     console.error('Automation run fetch error:', error);
     res.status(500).json({ error: error.message });

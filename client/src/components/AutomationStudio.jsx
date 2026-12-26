@@ -65,7 +65,10 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
 
   const [runLogs, setRunLogs] = useState('');
   const [lastRun, setLastRun] = useState(null);
+  const [githubMeta, setGithubMeta] = useState(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const logEndRef = useRef(null);
+  const elapsedTimerRef = useRef(null);
 
   useEffect(() => {
     axios.get(`${apiBase}/automation/capabilities`)
@@ -81,8 +84,27 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
       });
     return () => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
     };
   }, [apiBase]);
+
+  useEffect(() => {
+    if (isRunning) {
+      setElapsedSec(0);
+      elapsedTimerRef.current = setInterval(() => {
+        setElapsedSec((prev) => prev + 1);
+      }, 1000);
+    } else if (elapsedTimerRef.current) {
+      clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+    return () => {
+      if (elapsedTimerRef.current) {
+        clearInterval(elapsedTimerRef.current);
+        elapsedTimerRef.current = null;
+      }
+    };
+  }, [isRunning]);
 
   useEffect(() => {
     if (projectId) {
@@ -229,6 +251,7 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
     setStatusMsg('');
     setRunLogs('');
     setLastRun(null);
+    setGithubMeta(null);
 
     // Ensure the latest code is saved before running
     let testId = activeTestId;
@@ -253,6 +276,7 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
           try {
             const pollRes = await axios.get(`${apiBase}/automation/runs/${startedRun.id}`);
             const current = pollRes.data.run;
+            if (pollRes.data.github) setGithubMeta(pollRes.data.github);
             if (current) {
               setLastRun(current);
               if (current.logs) setRunLogs(current.logs);
@@ -636,27 +660,64 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
               )}
 
               {lastRun && (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                  <span className={`px-2.5 py-1 rounded-full flex items-center gap-1.5 ${
-                    lastRun.status === 'PASS'
-                      ? 'bg-emerald-500/15 text-emerald-500'
-                      : lastRun.status === 'RUNNING'
-                      ? 'bg-blue-500/15 text-blue-500'
-                      : 'bg-rose-500/15 text-rose-500'
-                  }`}>
-                    {lastRun.status === 'PASS' ? <CheckCircle2 size={13} /> : lastRun.status === 'RUNNING' ? <Clock size={13} /> : <AlertCircle size={13} />}
-                    {lastRun.status}
-                    {lastRun.durationMs ? ` (${(lastRun.durationMs / 1000).toFixed(1)}s)` : ''}
-                  </span>
-                  {(lastRun.status === 'FAIL' || lastRun.status === 'ERROR') && (
-                    <button
-                      onClick={() => handleRefine('Fix the failing selector or assertion based on the last run error log.', true)}
-                      disabled={isRefining}
-                      className="px-3 py-1 rounded-xl bg-rose-600 text-white text-xs font-bold flex items-center gap-1 hover:bg-rose-500"
-                    >
-                      <Wand2 size={12} />
-                      Fix with AI
-                    </button>
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`px-2.5 py-1 rounded-full flex items-center gap-1.5 ${
+                        lastRun.status === 'PASS'
+                          ? 'bg-emerald-500/15 text-emerald-500'
+                          : lastRun.status === 'RUNNING'
+                          ? 'bg-blue-500/15 text-blue-500'
+                          : 'bg-rose-500/15 text-rose-500'
+                      }`}>
+                        {lastRun.status === 'PASS' ? <CheckCircle2 size={13} /> : lastRun.status === 'RUNNING' ? <Clock size={13} className="animate-pulse" /> : <AlertCircle size={13} />}
+                        {lastRun.status}
+                        {lastRun.status === 'RUNNING' && ` · ${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, '0')}`}
+                        {lastRun.durationMs ? ` (${(lastRun.durationMs / 1000).toFixed(1)}s)` : ''}
+                      </span>
+                      {githubMeta?.htmlUrl && (
+                        <a
+                          href={githubMeta.htmlUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-primary underline hover:opacity-80"
+                        >
+                          View on GitHub Actions ↗
+                        </a>
+                      )}
+                    </div>
+                    {(lastRun.status === 'FAIL' || lastRun.status === 'ERROR') && (
+                      <button
+                        onClick={() => handleRefine('Fix the failing selector or assertion based on the last run error log.', true)}
+                        disabled={isRefining}
+                        className="px-3 py-1 rounded-xl bg-rose-600 text-white text-xs font-bold flex items-center gap-1 hover:bg-rose-500"
+                      >
+                        <Wand2 size={12} />
+                        Fix with AI
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Live GitHub Actions step-by-step progress */}
+                  {githubMeta?.steps?.length > 0 && (
+                    <div className={`p-3 rounded-2xl border grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs ${
+                      isDark ? 'bg-slate-900/50 border-white/10' : 'bg-slate-50 border-slate-200'
+                    }`}>
+                      {githubMeta.steps.map((step, idx) => (
+                        <div key={idx} className="flex items-center gap-2 font-medium truncate">
+                          {step.status === 'completed' && step.conclusion === 'success' ? (
+                            <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
+                          ) : step.status === 'completed' && step.conclusion === 'failure' ? (
+                            <AlertCircle size={13} className="text-rose-500 shrink-0" />
+                          ) : step.status === 'in_progress' ? (
+                            <RefreshCw size={13} className="text-blue-500 animate-spin shrink-0" />
+                          ) : (
+                            <Clock size={13} className="text-slate-400 shrink-0" />
+                          )}
+                          <span className="truncate">{step.name}</span>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}
