@@ -442,7 +442,7 @@ router.post('/:id/run', async (req, res) => {
   testDir: '.',
   timeout: 60000,
   reporter: [['list']],
-  use: { headless: ${headed ? 'false' : 'true'}, screenshot: 'only-on-failure', video: 'retain-on-failure', trace: 'retain-on-failure' },
+  use: { headless: ${headed ? 'false' : 'true'}, screenshot: 'only-on-failure', video: 'on', trace: 'retain-on-failure' },
   projects: [${getBrowserProjectConfig(browser)}]
 };\n`,
       'utf8'

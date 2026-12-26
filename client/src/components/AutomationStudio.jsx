@@ -785,11 +785,15 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
                     </div>
                   )}
 
-                  {/* Local Failure Screenshots & Video Recordings */}
+                  {/* Screenshots & Video Recordings (PASS and FAIL) */}
                   {localArtifacts.length > 0 && (
-                    <div className="p-3 rounded-2xl border border-rose-500/30 bg-rose-500/5 space-y-3 text-xs">
-                      <div className="font-bold text-rose-500">
-                        Failure Screenshots & Video Recordings ({localArtifacts.length})
+                    <div className={`p-3 rounded-2xl border space-y-3 text-xs ${
+                      lastRun?.status === 'PASS'
+                        ? 'border-emerald-500/30 bg-emerald-500/5'
+                        : 'border-rose-500/30 bg-rose-500/5'
+                    }`}>
+                      <div className={`font-bold ${lastRun?.status === 'PASS' ? 'text-emerald-500' : 'text-rose-500'}`}>
+                        Screenshots & Video Recordings ({localArtifacts.length})
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {localArtifacts.map((art, idx) =>
