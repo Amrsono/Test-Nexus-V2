@@ -53,6 +53,7 @@ const defectRoutes = require('./routes/defects');
 const authRoutes = require('./routes/auth');
 const subscriptionRoutes = require('./routes/subscriptions');
 const settingsRoutes = require('./routes/settings');
+const automationRoutes = require('./routes/automation');
 const { auth, canImport } = require('./middleware/auth');
 
 app.use('/api/auth', authRoutes);
@@ -67,6 +68,7 @@ app.use('/api/generator', generatorRoutes);
 app.use('/api/defects', defectRoutes);
 app.use('/api/subscriptions', subscriptionRoutes);
 app.use('/api/settings', settingsRoutes);
+app.use('/api/automation', automationRoutes);
 
 // Catch-all 404 handler to return JSON instead of HTML
 app.use((req, res) => {

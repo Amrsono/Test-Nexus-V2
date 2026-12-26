@@ -18,6 +18,7 @@ import SubscriptionScreen from './components/SubscriptionScreen';
 import AdminDashboard from './components/AdminDashboard';
 import HelpScreen from './components/HelpScreen';
 import AboutScreen from './components/AboutScreen';
+import AutomationStudio from './components/AutomationStudio';
 import SJProductLogo from './components/SJProductLogo';
 import { useTranslation } from './i18n';
 import LanguageSwitcher from './components/LanguageSwitcher';
@@ -1968,6 +1969,18 @@ const App = () => {
               {currentView === 'lab' && <div className="absolute bottom-0 left-0 w-full h-1 bg-primary rounded-t-full" />}
             </button>
             <button 
+              onClick={() => setCurrentView('automation')}
+              className={`pb-4 px-2 text-sm font-bold transition-all relative flex items-center gap-2 shrink-0 ${
+                currentView === 'automation' 
+                ? (isDark ? 'text-primary' : 'text-primary') 
+                : (isDark ? 'text-slate-500 hover:text-slate-300' : 'text-slate-500 hover:text-slate-700')
+              }`}
+            >
+              <Terminal size={16} />
+              Automation Studio
+              {currentView === 'automation' && <div className="absolute bottom-0 left-0 w-full h-1 bg-primary rounded-t-full" />}
+            </button>
+            <button 
               onClick={() => setCurrentView('billing')}
               className={`pb-4 px-2 text-sm font-bold transition-all relative flex items-center gap-2 shrink-0 ${
                 currentView === 'billing' 
@@ -2034,6 +2047,13 @@ const App = () => {
             <HelpScreen isDark={isDark} />
           ) : currentView === 'about' ? (
             <AboutScreen isDark={isDark} />
+          ) : currentView === 'automation' ? (
+            <AutomationStudio
+              apiBase={API_BASE}
+              socket={socket}
+              projectId={selectedProjectId}
+              isDark={isDark}
+            />
           ) : currentView === 'dashboard' ? (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
             <div className="lg:col-span-2 space-y-8">

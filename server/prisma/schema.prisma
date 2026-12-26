@@ -20,6 +20,7 @@ model Project {
   testSuites  TestSuite[]
   insights    Insight[]
   defects     Defect[]
+  automationTests AutomationTest[]
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
   ownerId     String?
@@ -138,4 +139,34 @@ model SystemSettings {
   key       String   @unique // e.g. VODAFONE_NUMBER, PAYPAL_EMAIL, PAYONEER_EMAIL
   value     String
   updatedAt DateTime @updatedAt
+}
+
+model AutomationTest {
+  id          String          @id @default(cuid())
+  name        String
+  targetUrl   String
+  feature     String
+  prompt      String
+  scope       String          // JSON string of selected scope checkboxes
+  browser     String          @default("chromium") // chromium, msedge, firefox, webkit
+  language    String          @default("ts") // ts, js
+  code        String
+  projectId   String
+  project     Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  runs        AutomationRun[]
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+}
+
+model AutomationRun {
+  id               String         @id @default(cuid())
+  automationTestId String
+  automationTest   AutomationTest @relation(fields: [automationTestId], references: [id], onDelete: Cascade)
+  status           String         @default("RUNNING") // RUNNING, PASS, FAIL, ERROR
+  browser          String         @default("chromium")
+  headed           Boolean        @default(false)
+  logs             String         @default("")
+  durationMs       Int?
+  errorMessage     String?
+  createdAt        DateTime       @default(now())
 }
