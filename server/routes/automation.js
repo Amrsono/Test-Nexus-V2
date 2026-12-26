@@ -9,6 +9,11 @@ const { emitStatus, getIO } = require('../socket');
 const { generatePlaywrightTest, refinePlaywrightTest } = require('../services/playwrightGenerator');
 
 const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const hasGithubRunner = Boolean(process.env.GITHUB_TOKEN);
+const GITHUB_OWNER = process.env.GITHUB_OWNER || 'Amrsono';
+const GITHUB_REPO = process.env.GITHUB_REPO || 'Test-Nexus-V2';
+const GITHUB_REF = process.env.GITHUB_REF || 'main';
+const GITHUB_WORKFLOW_FILE = process.env.GITHUB_WORKFLOW_FILE || 'playwright-runner.yml';
 
 const emitAutomationEvent = (event, payload) => {
   try {
@@ -35,8 +40,14 @@ const getBrowserProjectConfig = (browser) => {
 
 // GET /api/automation/capabilities
 router.get('/capabilities', (req, res) => {
+  const canRunLocally = !isServerless;
+  const canRunInCloud = hasGithubRunner;
+  const runnerMode = canRunLocally ? 'local' : (canRunInCloud ? 'github-actions' : 'none');
+
   res.json({
-    canRunLocally: !isServerless,
+    canRunLocally,
+    canRunInCloud,
+    runnerMode,
     environment: isServerless ? 'serverless' : 'local',
     browsers: [
       { id: 'chromium', label: 'Chromium' },
@@ -45,6 +56,46 @@ router.get('/capabilities', (req, res) => {
       { id: 'webkit', label: 'WebKit (Safari)' }
     ]
   });
+});
+
+// GET /api/automation/runs/:runId (for polling cloud runs)
+router.get('/runs/:runId', async (req, res) => {
+  try {
+    const run = await prisma.automationRun.findUnique({
+      where: { id: req.params.runId }
+    });
+    if (!run) return res.status(404).json({ error: 'Run not found.' });
+    res.json({ run });
+  } catch (error) {
+    console.error('Automation run fetch error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// POST /api/automation/runs/:runId/callback (called by GitHub Actions runner)
+router.post('/runs/:runId/callback', async (req, res) => {
+  const expectedSecret = process.env.AUTOMATION_CALLBACK_SECRET;
+  if (expectedSecret && req.headers['x-automation-secret'] !== expectedSecret) {
+    return res.status(401).json({ error: 'Unauthorized callback.' });
+  }
+
+  const { status, logs, durationMs, errorMessage } = req.body || {};
+  try {
+    const updatedRun = await prisma.automationRun.update({
+      where: { id: req.params.runId },
+      data: {
+        status: status || 'FAIL',
+        logs: logs || '',
+        durationMs: typeof durationMs === 'number' ? durationMs : null,
+        errorMessage: errorMessage || null
+      }
+    });
+    emitAutomationEvent('automation:complete', { run: updatedRun, testId: updatedRun.automationTestId });
+    res.json({ ok: true, run: updatedRun });
+  } catch (error) {
+    console.error('Automation callback error:', error);
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // POST /api/automation/generate
@@ -177,14 +228,84 @@ router.delete('/:id', async (req, res) => {
 
 // POST /api/automation/:id/run
 router.post('/:id/run', async (req, res) => {
-  if (isServerless) {
-    return res.status(400).json({
-      error: 'Live Playwright execution is not available on serverless hosting (Vercel). Use Export (.spec) mode or run Test Nexus locally.'
-    });
-  }
-
   const { id } = req.params;
   const { browser: overrideBrowser, headed = false } = req.body || {};
+
+  // Serverless mode: dispatch to GitHub Actions runner
+  if (isServerless) {
+    if (!hasGithubRunner) {
+      return res.status(400).json({
+        error: 'Cloud Playwright runner is not configured yet. Add GITHUB_TOKEN in Vercel Environment Variables to enable GitHub Actions runs.'
+      });
+    }
+
+    try {
+      const testRecord = await prisma.automationTest.findUnique({ where: { id } });
+      if (!testRecord) return res.status(404).json({ error: 'Automation test not found.' });
+
+      const browser = overrideBrowser || testRecord.browser || 'chromium';
+      const run = await prisma.automationRun.create({
+        data: {
+          automationTestId: testRecord.id,
+          status: 'RUNNING',
+          browser,
+          headed: false,
+          logs: `Dispatching Playwright test to GitHub Actions runner (${browser})...\n`
+        }
+      });
+
+      const protocol = req.headers['x-forwarded-proto'] || 'https';
+      const host = req.headers['x-forwarded-host'] || req.headers.host;
+      const baseUrl = process.env.PUBLIC_API_URL || `${protocol}://${host}`;
+      const callbackUrl = `${baseUrl}/api/automation/runs/${run.id}/callback`;
+      const codeBase64 = Buffer.from(testRecord.code, 'utf8').toString('base64');
+
+      const dispatchUrl = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/workflows/${GITHUB_WORKFLOW_FILE}/dispatches`;
+      const ghRes = await fetch(dispatchUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'Test-Nexus-Automation-Runner'
+        },
+        body: JSON.stringify({
+          ref: GITHUB_REF,
+          inputs: {
+            runId: run.id,
+            testId: testRecord.id,
+            testName: testRecord.name || 'generated',
+            browser,
+            language: testRecord.language || 'ts',
+            codeBase64,
+            callbackUrl
+          }
+        })
+      });
+
+      if (!ghRes.ok) {
+        const ghText = await ghRes.text();
+        const errMsg = `GitHub dispatch failed (${ghRes.status}): ${ghText}`;
+        const failedRun = await prisma.automationRun.update({
+          where: { id: run.id },
+          data: { status: 'ERROR', logs: `${run.logs}${errMsg}\n`, errorMessage: errMsg }
+        });
+        return res.status(502).json({ error: errMsg, run: failedRun });
+      }
+
+      const updatedRun = await prisma.automationRun.update({
+        where: { id: run.id },
+        data: {
+          logs: `${run.logs}Workflow dispatched to ${GITHUB_OWNER}/${GITHUB_REPO} (${GITHUB_REF}). Waiting for runner to finish...\n`
+        }
+      });
+
+      return res.status(202).json({ run: updatedRun, mode: 'github-actions' });
+    } catch (error) {
+      console.error('GitHub runner dispatch error:', error);
+      return res.status(500).json({ error: error.message });
+    }
+  }
 
   try {
     const testRecord = await prisma.automationTest.findUnique({ where: { id } });

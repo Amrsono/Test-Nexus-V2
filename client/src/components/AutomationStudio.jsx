@@ -27,6 +27,9 @@ const BROWSER_OPTIONS = [
 const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
   const [mode, setMode] = useState('export'); // 'export' | 'local'
   const [canRunLocally, setCanRunLocally] = useState(true);
+  const [canRunInCloud, setCanRunInCloud] = useState(false);
+  const [runnerMode, setRunnerMode] = useState('local'); // 'local' | 'github-actions' | 'none'
+  const pollTimerRef = useRef(null);
 
   const [testName, setTestName] = useState('');
   const [targetUrl, setTargetUrl] = useState('');
@@ -68,10 +71,17 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
     axios.get(`${apiBase}/automation/capabilities`)
       .then((res) => {
         setCanRunLocally(Boolean(res.data?.canRunLocally));
+        setCanRunInCloud(Boolean(res.data?.canRunInCloud));
+        setRunnerMode(res.data?.runnerMode || (res.data?.canRunLocally ? 'local' : 'none'));
       })
       .catch(() => {
         setCanRunLocally(false);
+        setCanRunInCloud(false);
+        setRunnerMode('none');
       });
+    return () => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    };
   }, [apiBase]);
 
   useEffect(() => {
@@ -230,10 +240,34 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
     try {
       const res = await axios.post(`${apiBase}/automation/${testId}/run`, {
         browser,
-        headed
+        headed: runnerMode === 'local' ? headed : false
       });
-      setLastRun(res.data.run);
-      setRunLogs(res.data.run?.logs || '');
+      const startedRun = res.data.run;
+      setLastRun(startedRun);
+      setRunLogs(startedRun?.logs || '');
+
+      // When dispatched to GitHub Actions on Vercel, poll until completion
+      if (res.data.mode === 'github-actions' && startedRun?.id) {
+        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+        pollTimerRef.current = setInterval(async () => {
+          try {
+            const pollRes = await axios.get(`${apiBase}/automation/runs/${startedRun.id}`);
+            const current = pollRes.data.run;
+            if (current) {
+              setLastRun(current);
+              if (current.logs) setRunLogs(current.logs);
+              if (current.status !== 'RUNNING') {
+                clearInterval(pollTimerRef.current);
+                pollTimerRef.current = null;
+                setIsRunning(false);
+                if (projectId) fetchSavedTests();
+              }
+            }
+          } catch {
+            // Keep polling briefly on transient errors
+          }
+        }, 5000);
+      }
     } catch (err) {
       setIsRunning(false);
       setErrorMsg(err.response?.data?.error || err.message || 'Failed to start Playwright run.');
@@ -564,27 +598,29 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
             </div>
           </div>
 
-          {/* Local Playwright Runner Panel (shown when user selects Local Runner mode) */}
+          {/* Playwright Runner Panel (Local or GitHub Actions Cloud) */}
           {mode === 'local' && (
             <div className={`p-6 rounded-3xl border-2 space-y-4 ${cardClass}`}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-sm font-black uppercase tracking-wider flex items-center gap-2">
                   <Terminal size={16} className="text-primary" />
-                  Local Playwright Runner
+                  {runnerMode === 'github-actions' ? 'Cloud Playwright Runner · GitHub Actions' : 'Local Playwright Runner'}
                 </h3>
                 <div className="flex items-center gap-3">
-                  <label className={`flex items-center gap-1.5 text-xs font-semibold cursor-pointer ${mutedText}`}>
-                    <input
-                      type="checkbox"
-                      checked={headed}
-                      onChange={(e) => setHeaded(e.target.checked)}
-                      className="accent-primary"
-                    />
-                    Headed Mode
-                  </label>
+                  {runnerMode === 'local' && (
+                    <label className={`flex items-center gap-1.5 text-xs font-semibold cursor-pointer ${mutedText}`}>
+                      <input
+                        type="checkbox"
+                        checked={headed}
+                        onChange={(e) => setHeaded(e.target.checked)}
+                        className="accent-primary"
+                      />
+                      Headed Mode
+                    </label>
+                  )}
                   <button
                     onClick={handleRun}
-                    disabled={isRunning || !code || !canRunLocally}
+                    disabled={isRunning || !code || (!canRunLocally && !canRunInCloud)}
                     className="px-4 py-2 rounded-xl bg-primary text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 hover:opacity-90"
                   >
                     {isRunning ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
@@ -593,9 +629,9 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
                 </div>
               </div>
 
-              {!canRunLocally && (
+              {!canRunLocally && !canRunInCloud && (
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-500 text-xs font-semibold">
-                  Live Playwright execution is disabled on serverless hosting (Vercel). Download the <code>.spec.{language}</code> file or switch to a local Test Nexus backend to run directly.
+                  Cloud Playwright runner is not configured yet. Add <code>GITHUB_TOKEN</code> in Vercel Environment Variables to run via GitHub Actions, or download the <code>.spec.{language}</code> file.
                 </div>
               )}
 

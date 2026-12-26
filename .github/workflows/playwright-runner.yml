@@ -1,0 +1,130 @@
+name: Playwright Automation Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      runId:
+        description: 'Test Nexus AutomationRun ID'
+        required: true
+        type: string
+      testId:
+        description: 'Test Nexus AutomationTest ID'
+        required: true
+        type: string
+      testName:
+        description: 'Safe test file name'
+        required: true
+        type: string
+      browser:
+        description: 'Browser (chromium, msedge, firefox, webkit)'
+        required: true
+        type: string
+        default: 'chromium'
+      language:
+        description: 'ts or js'
+        required: true
+        type: string
+        default: 'ts'
+      codeBase64:
+        description: 'Base64-encoded Playwright test code'
+        required: true
+        type: string
+      callbackUrl:
+        description: 'URL to POST execution results back to'
+        required: true
+        type: string
+
+jobs:
+  run-playwright:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Playwright workspace
+        run: |
+          mkdir -p pw-runner
+          cd pw-runner
+          npm init -y > /dev/null
+          npm install -D @playwright/test > /dev/null
+          if [ "${{ inputs.browser }}" = "msedge" ]; then
+            npx playwright install msedge --with-deps || npx playwright install chromium --with-deps
+          else
+            npx playwright install "${{ inputs.browser }}" --with-deps
+          fi
+
+      - name: Write test spec and config
+        env:
+          CODE_B64: ${{ inputs.codeBase64 }}
+          TEST_NAME: ${{ inputs.testName }}
+          LANG_EXT: ${{ inputs.language }}
+          BROWSER: ${{ inputs.browser }}
+        run: |
+          cd pw-runner
+          node -e "
+            const fs = require('fs');
+            const code = Buffer.from(process.env.CODE_B64, 'base64').toString('utf8');
+            const safe = (process.env.TEST_NAME || 'generated').replace(/[^a-z0-9-_]/gi, '_').toLowerCase();
+            const ext = process.env.LANG_EXT === 'js' ? 'js' : 'ts';
+            fs.writeFileSync(safe + '.spec.' + ext, code, 'utf8');
+            const b = process.env.BROWSER;
+            const proj = b === 'msedge'
+              ? \"{ name: 'msedge', use: { browserName: 'chromium', channel: 'msedge' } }\"
+              : b === 'firefox'
+              ? \"{ name: 'firefox', use: { browserName: 'firefox' } }\"
+              : b === 'webkit'
+              ? \"{ name: 'webkit', use: { browserName: 'webkit' } }\"
+              : \"{ name: 'chromium', use: { browserName: 'chromium' } }\";
+            fs.writeFileSync('playwright.config.mjs', 'export default { testDir: \".\", timeout: 60000, reporter: [[\"list\"]], use: { headless: true }, projects: [' + proj + '] };\n', 'utf8');
+          "
+
+      - name: Execute Playwright test
+        id: run_test
+        continue-on-error: true
+        run: |
+          cd pw-runner
+          START_MS=$(date +%s%3N)
+          echo "START_MS=$START_MS" >> $GITHUB_ENV
+          set +e
+          npx playwright test --config=playwright.config.mjs > run.log 2>&1
+          EXIT_CODE=$?
+          set -e
+          END_MS=$(date +%s%3N)
+          DURATION_MS=$((END_MS - START_MS))
+          echo "EXIT_CODE=$EXIT_CODE" >> $GITHUB_ENV
+          echo "DURATION_MS=$DURATION_MS" >> $GITHUB_ENV
+          cat run.log
+
+      - name: Report result back to Test Nexus
+        if: always()
+        env:
+          CALLBACK_URL: ${{ inputs.callbackUrl }}
+          CALLBACK_SECRET: ${{ secrets.AUTOMATION_CALLBACK_SECRET }}
+          EXIT_CODE: ${{ env.EXIT_CODE }}
+          DURATION_MS: ${{ env.DURATION_MS }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const logs = fs.existsSync('pw-runner/run.log') ? fs.readFileSync('pw-runner/run.log', 'utf8') : 'No log output captured.';
+            const exitCode = Number(process.env.EXIT_CODE || 1);
+            const payload = {
+              status: exitCode === 0 ? 'PASS' : 'FAIL',
+              logs: logs.slice(-20000),
+              durationMs: Number(process.env.DURATION_MS || 0),
+              errorMessage: exitCode === 0 ? null : 'Playwright exited with code ' + exitCode
+            };
+            const headers = { 'Content-Type': 'application/json' };
+            if (process.env.CALLBACK_SECRET) headers['x-automation-secret'] = process.env.CALLBACK_SECRET;
+            fetch(process.env.CALLBACK_URL, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(payload)
+            }).then(async (r) => {
+              console.log('Callback status:', r.status, await r.text());
+            }).catch((e) => {
+              console.error('Callback failed:', e);
+            });
+          "
