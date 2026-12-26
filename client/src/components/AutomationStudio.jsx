@@ -60,12 +60,17 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
   const [isSaving, setIsSaving] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [localRunnerOnline, setLocalRunnerOnline] = useState(false);
+  const [checkingLocalRunner, setCheckingLocalRunner] = useState(false);
+  const [copiedStartCmd, setCopiedStartCmd] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [refineFeedback, setRefineFeedback] = useState('');
 
   const [runLogs, setRunLogs] = useState('');
   const [lastRun, setLastRun] = useState(null);
   const [githubMeta, setGithubMeta] = useState(null);
+  const [localArtifacts, setLocalArtifacts] = useState([]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const logEndRef = useRef(null);
   const elapsedTimerRef = useRef(null);
@@ -122,6 +127,9 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
     const handleComplete = (data) => {
       setIsRunning(false);
       setLastRun(data.run || null);
+      if (Array.isArray(data.localArtifacts)) {
+        setLocalArtifacts(data.localArtifacts);
+      }
       if (projectId) fetchSavedTests();
     };
 
@@ -186,6 +194,7 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
     }
     setErrorMsg('');
     setStatusMsg('');
+    setRefineFeedback('');
     setIsRefining(true);
     try {
       const res = await axios.post(`${apiBase}/automation/refine`, {
@@ -196,7 +205,11 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
       });
       setCode(res.data.code || '');
       if (!customInstruction) setRefineInstruction('');
-      setStatusMsg(includeErrorLog ? 'AI applied a fix based on the failure log.' : 'Test refined successfully.');
+      const msg = includeErrorLog
+        ? 'AI fix applied to the script — click Run to re-test.'
+        : 'Script refined successfully — click Save or Run to verify.';
+      setStatusMsg(msg);
+      setRefineFeedback(msg);
     } catch (err) {
       setErrorMsg(err.response?.data?.error || err.message || 'Failed to refine test.');
     } finally {
@@ -252,6 +265,7 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
     setRunLogs('');
     setLastRun(null);
     setGithubMeta(null);
+    setLocalArtifacts([]);
 
     // Ensure the latest code is saved before running
     let testId = activeTestId;
@@ -296,6 +310,28 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
       setIsRunning(false);
       setErrorMsg(err.response?.data?.error || err.message || 'Failed to start Playwright run.');
     }
+  };
+
+  const checkLocalRunner = async () => {
+    setCheckingLocalRunner(true);
+    try {
+      const res = await fetch('http://localhost:5000/api/health');
+      setLocalRunnerOnline(res.ok);
+    } catch {
+      setLocalRunnerOnline(false);
+    } finally {
+      setCheckingLocalRunner(false);
+    }
+  };
+
+  useEffect(() => {
+    checkLocalRunner();
+  }, []);
+
+  const handleCopyStartCommand = async () => {
+    await navigator.clipboard.writeText('npm --prefix server start');
+    setCopiedStartCmd(true);
+    setTimeout(() => setCopiedStartCmd(false), 1800);
   };
 
   const handleCopy = async () => {
@@ -617,9 +653,15 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
                 className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 hover:bg-indigo-500 shrink-0"
               >
                 {isRefining ? <RefreshCw size={13} className="animate-spin" /> : <Wand2 size={13} />}
-                Refine with AI
+                {isRefining ? 'Refining...' : 'Refine with AI'}
               </button>
             </div>
+            {refineFeedback && (
+              <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 size={14} />
+                {refineFeedback}
+              </div>
+            )}
           </div>
 
           {/* Playwright Runner Panel (Local or GitHub Actions Cloud) */}
@@ -659,6 +701,45 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
                 </div>
               )}
 
+              {/* Local Runner Connection Status & Quick Start */}
+              <div className={`p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                localRunnerOnline
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                  : isDark
+                  ? 'border-white/10 bg-slate-900/50 text-slate-300'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}>
+                <div className="flex items-center gap-2 font-bold">
+                  <span className={`w-2 h-2 rounded-full ${localRunnerOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                  {localRunnerOnline
+                    ? 'Local Runner Connected (http://localhost:5000)'
+                    : 'Local Runner Offline — double-click start-local-runner.bat'}
+                </div>
+                <div className="flex items-center gap-2">
+                  {!localRunnerOnline && (
+                    <button
+                      onClick={handleCopyStartCommand}
+                      className={`px-2.5 py-1 rounded-lg border font-bold flex items-center gap-1 ${
+                        isDark ? 'border-white/15 hover:bg-white/10' : 'border-slate-300 hover:bg-slate-200'
+                      }`}
+                    >
+                      {copiedStartCmd ? <Check size={12} /> : <Copy size={12} />}
+                      {copiedStartCmd ? 'Copied!' : 'Copy Start Command'}
+                    </button>
+                  )}
+                  <button
+                    onClick={checkLocalRunner}
+                    disabled={checkingLocalRunner}
+                    className={`px-2.5 py-1 rounded-lg border font-bold flex items-center gap-1 ${
+                      isDark ? 'border-white/15 hover:bg-white/10' : 'border-slate-300 hover:bg-slate-200'
+                    }`}
+                  >
+                    <RefreshCw size={12} className={checkingLocalRunner ? 'animate-spin' : ''} />
+                    {checkingLocalRunner ? 'Checking...' : 'Check Status'}
+                  </button>
+                </div>
+              </div>
+
               {lastRun && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
@@ -690,13 +771,57 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
                       <button
                         onClick={() => handleRefine('Fix the failing selector or assertion based on the last run error log.', true)}
                         disabled={isRefining}
-                        className="px-3 py-1 rounded-xl bg-rose-600 text-white text-xs font-bold flex items-center gap-1 hover:bg-rose-500"
+                        className="px-3 py-1 rounded-xl bg-rose-600 text-white text-xs font-bold flex items-center gap-1 hover:bg-rose-500 disabled:opacity-50"
                       >
-                        <Wand2 size={12} />
-                        Fix with AI
+                        {isRefining ? <RefreshCw size={12} className="animate-spin" /> : <Wand2 size={12} />}
+                        {isRefining ? 'Fixing...' : 'Fix with AI'}
                       </button>
                     )}
                   </div>
+                  {refineFeedback && (
+                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-xs font-bold flex items-center gap-2">
+                      <CheckCircle2 size={14} />
+                      {refineFeedback}
+                    </div>
+                  )}
+
+                  {/* Local Failure Screenshots & Video Recordings */}
+                  {localArtifacts.length > 0 && (
+                    <div className="p-3 rounded-2xl border border-rose-500/30 bg-rose-500/5 space-y-3 text-xs">
+                      <div className="font-bold text-rose-500">
+                        Failure Screenshots & Video Recordings ({localArtifacts.length})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {localArtifacts.map((art, idx) =>
+                          art.type === 'video' ? (
+                            <div key={idx} className="space-y-1">
+                              <video
+                                controls
+                                src={`${apiBase}${art.url}`}
+                                className="w-full rounded-xl border border-white/10 bg-black"
+                              />
+                              <div className={`text-[11px] truncate ${mutedText}`}>{art.name}</div>
+                            </div>
+                          ) : (
+                            <a
+                              key={idx}
+                              href={`${apiBase}${art.url}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block space-y-1 group"
+                            >
+                              <img
+                                src={`${apiBase}${art.url}`}
+                                alt={art.name}
+                                className="w-full rounded-xl border border-white/10 object-cover max-h-48 group-hover:opacity-90"
+                              />
+                              <div className={`text-[11px] truncate underline ${mutedText}`}>{art.name} ↗</div>
+                            </a>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Failure Recording, Screenshots & Trace Artifacts */}
                   {githubMeta?.artifacts?.length > 0 && (

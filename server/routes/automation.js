@@ -9,6 +9,29 @@ const { emitStatus, getIO } = require('../socket');
 const { generatePlaywrightTest, refinePlaywrightTest } = require('../services/playwrightGenerator');
 
 const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const ARTIFACTS_ROOT = path.resolve(__dirname, '../automation-artifacts');
+
+const findArtifactFiles = (dir, results = []) => {
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      findArtifactFiles(full, results);
+    } else if (/\.(png|webm)$/i.test(entry.name)) {
+      results.push(full);
+    }
+  }
+  return results;
+};
+
+// GET /api/automation/artifacts/:runId/:filename
+router.get('/artifacts/:runId/:filename', (req, res) => {
+  const safeRunId = path.basename(req.params.runId);
+  const safeFile = path.basename(req.params.filename);
+  const filePath = path.join(ARTIFACTS_ROOT, safeRunId, safeFile);
+  if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Artifact not found.' });
+  res.sendFile(filePath);
+});
 const hasGithubRunner = Boolean(process.env.GITHUB_TOKEN);
 const GITHUB_OWNER = process.env.GITHUB_OWNER || 'Amrsono';
 const GITHUB_REPO = process.env.GITHUB_REPO || 'Test-Nexus-V2';
@@ -419,15 +442,25 @@ router.post('/:id/run', async (req, res) => {
   testDir: '.',
   timeout: 60000,
   reporter: [['list']],
-  use: { headless: ${headed ? 'false' : 'true'}, screenshot: 'only-on-failure', trace: 'retain-on-failure' },
+  use: { headless: ${headed ? 'false' : 'true'}, screenshot: 'only-on-failure', video: 'retain-on-failure', trace: 'retain-on-failure' },
   projects: [${getBrowserProjectConfig(browser)}]
 };\n`,
       'utf8'
     );
 
-    const args = ['playwright', 'test', `${safeName}.spec.${ext}`, '--config=playwright.config.mjs'];
-    const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-    const child = spawn(npxCmd, args, { cwd: runDir, env: { ...process.env } });
+    const args = ['test', `${safeName}.spec.${ext}`, '--config=playwright.config.mjs'];
+    const serverRoot = path.resolve(__dirname, '..');
+    const serverNodeModules = path.join(serverRoot, 'node_modules');
+    const playwrightCli = require.resolve('@playwright/test/cli', {
+      paths: [serverRoot, path.resolve(serverRoot, '..')]
+    });
+    const child = spawn(process.execPath, [playwrightCli, ...args], {
+      cwd: runDir,
+      env: {
+        ...process.env,
+        NODE_PATH: serverNodeModules
+      }
+    });
 
     let logs = `Starting Playwright run (${browser}, ${headed ? 'headed' : 'headless'})...\n`;
     const appendLog = (chunk) => {
@@ -455,6 +488,29 @@ router.post('/:id/run', async (req, res) => {
     child.on('close', async (exitCode) => {
       const durationMs = Date.now() - startTime;
       const status = exitCode === 0 ? 'PASS' : 'FAIL';
+
+      // Preserve failure screenshots (.png) and videos (.webm) before cleaning temp dir
+      const localArtifacts = [];
+      try {
+        const mediaFiles = findArtifactFiles(path.join(runDir, 'test-results'));
+        if (mediaFiles.length > 0) {
+          const targetDir = path.join(ARTIFACTS_ROOT, run.id);
+          fs.mkdirSync(targetDir, { recursive: true });
+          mediaFiles.forEach((src, idx) => {
+            const extName = path.extname(src);
+            const destName = `${idx + 1}_${path.basename(src, extName).replace(/[^a-z0-9-_]/gi, '_')}${extName}`;
+            fs.copyFileSync(src, path.join(targetDir, destName));
+            localArtifacts.push({
+              name: destName,
+              type: extName.toLowerCase() === '.webm' ? 'video' : 'image',
+              url: `/automation/artifacts/${run.id}/${destName}`
+            });
+          });
+        }
+      } catch (copyErr) {
+        console.error('Failed to preserve Playwright artifacts:', copyErr.message);
+      }
+
       const updatedRun = await prisma.automationRun.update({
         where: { id: run.id },
         data: {
@@ -464,7 +520,11 @@ router.post('/:id/run', async (req, res) => {
           errorMessage: exitCode === 0 ? null : `Playwright exited with code ${exitCode}`
         }
       });
-      emitAutomationEvent('automation:complete', { run: updatedRun, testId: testRecord.id });
+      emitAutomationEvent('automation:complete', {
+        run: updatedRun,
+        testId: testRecord.id,
+        localArtifacts
+      });
       fs.rmSync(runDir, { recursive: true, force: true });
     });
   } catch (error) {
