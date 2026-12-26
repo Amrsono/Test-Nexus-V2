@@ -100,12 +100,27 @@ router.get('/runs/:runId', async (req, res) => {
                 }));
               }
             }
+            let artifacts = [];
+            if (match.artifacts_url) {
+              const artRes = await fetch(match.artifacts_url, { headers: ghHeaders });
+              if (artRes.ok) {
+                const artData = await artRes.json();
+                artifacts = (artData.artifacts || []).map((a) => ({
+                  id: a.id,
+                  name: a.name,
+                  sizeBytes: a.size_in_bytes,
+                  expired: a.expired,
+                  url: `${match.html_url}#artifacts`
+                }));
+              }
+            }
             githubMeta = {
               workflowRunId: match.id,
               status: match.status,
               conclusion: match.conclusion,
               htmlUrl: match.html_url,
-              steps
+              steps,
+              artifacts
             };
 
             // If GitHub finished but callback hasn't updated DB yet, sync terminal state

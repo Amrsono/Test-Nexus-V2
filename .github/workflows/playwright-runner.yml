@@ -78,7 +78,7 @@ jobs:
               : b === 'webkit'
               ? \"{ name: 'webkit', use: { browserName: 'webkit' } }\"
               : \"{ name: 'chromium', use: { browserName: 'chromium' } }\";
-            fs.writeFileSync('playwright.config.mjs', 'export default { testDir: \".\", timeout: 60000, reporter: [[\"list\"]], use: { headless: true }, projects: [' + proj + '] };\n', 'utf8');
+            fs.writeFileSync('playwright.config.mjs', 'export default { testDir: \".\", timeout: 60000, reporter: [[\"list\"]], use: { headless: true, video: \"retain-on-failure\", screenshot: \"only-on-failure\", trace: \"retain-on-failure\" }, projects: [' + proj + '] };\n', 'utf8');
           "
 
       - name: Execute Playwright test
@@ -97,6 +97,17 @@ jobs:
           echo "EXIT_CODE=$EXIT_CODE" >> $GITHUB_ENV
           echo "DURATION_MS=$DURATION_MS" >> $GITHUB_ENV
           cat run.log
+
+      - name: Upload failure video, screenshots, and trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results-${{ inputs.runId }}
+          path: |
+            pw-runner/test-results/
+            pw-runner/run.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Report result back to Test Nexus
         if: always()

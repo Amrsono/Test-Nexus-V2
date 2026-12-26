@@ -698,6 +698,31 @@ const AutomationStudio = ({ apiBase, socket, projectId, isDark }) => {
                     )}
                   </div>
 
+                  {/* Failure Recording, Screenshots & Trace Artifacts */}
+                  {githubMeta?.artifacts?.length > 0 && (
+                    <div className="p-3 rounded-2xl border border-rose-500/30 bg-rose-500/5 space-y-2 text-xs">
+                      <div className="font-bold text-rose-500">
+                        Failure Recording, Screenshots & Trace Available
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {githubMeta.artifacts.map((art) => (
+                          <a
+                            key={art.id}
+                            href={art.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-bold hover:bg-rose-500 inline-flex items-center gap-1.5"
+                          >
+                            Download {art.name} ({Math.max(1, Math.round((art.sizeBytes || 0) / 1024))} KB) ↗
+                          </a>
+                        ))}
+                      </div>
+                      <p className={`text-[11px] ${mutedText}`}>
+                        The ZIP includes the <code>.webm</code> failure video, <code>.png</code> screenshot, <code>run.log</code>, and <code>trace.zip</code> (open at <code>trace.playwright.dev</code>).
+                      </p>
+                    </div>
+                  )}
+
                   {/* Live GitHub Actions step-by-step progress */}
                   {githubMeta?.steps?.length > 0 && (
                     <div className={`p-3 rounded-2xl border grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs ${
